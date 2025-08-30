@@ -1,0 +1,134 @@
+version: '3.8'
+
+services:
+  # Main application service
+  thebrain-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: thebrain-graphql-gateway
+    ports:
+      - "${APP_PORT:-4000}:4000"
+    environment:
+      # TheBrain API Configuration
+      - THEBRAIN_API_KEY=${THEBRAIN_API_KEY:?Please set THEBRAIN_API_KEY}
+      - THEBRAIN_BASE_URL=${THEBRAIN_BASE_URL:-https://api.bra.in/v1}
+      
+      # Server Configuration
+      - NODE_ENV=${NODE_ENV:-production}
+      - PORT=4000
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      
+      # Neo4j Connection
+      - NEO4J_URI=bolt://neo4j:7687
+      - NEO4J_USERNAME=${NEO4J_USERNAME:-neo4j}
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:-changeme}
+      - NEO4J_DATABASE=${NEO4J_DATABASE:-thebrain}
+      - NEO4J_MAX_POOL_SIZE=${NEO4J_POOL_SIZE:-50}
+      - NEO4J_ACQUISITION_TIMEOUT=${NEO4J_TIMEOUT:-60000}
+      
+      # Caching Configuration
+      - CACHE_TTL_THOUGHTS=${CACHE_TTL_THOUGHTS:-3600000}
+      - CACHE_TTL_NOTES=${CACHE_TTL_NOTES:-1800000}
+      - CACHE_TTL_SEARCH=${CACHE_TTL_SEARCH:-300000}
+      - CACHE_TTL_ATTACHMENTS=${CACHE_TTL_ATTACHMENTS:-7200000}
+      
+      # Rate Limiting
+      - RATE_LIMIT_THEBRAIN_PER_MIN=${RATE_LIMIT_API:-60}
+      - RATE_LIMIT_CLIENT_PER_HOUR=${RATE_LIMIT_CLIENT:-1000}
+      - RATE_LIMIT_WINDOW_MS=${RATE_LIMIT_WINDOW:-3600000}
+      
+      # Search Configuration
+      - SEARCH_MAX_RESULTS=${SEARCH_MAX_RESULTS:-50}
+      - SEARCH_MIN_SCORE=${SEARCH_MIN_SCORE:-0.1}
+      - FUZZY_SEARCH_ENABLED=${FUZZY_SEARCH_ENABLED:-true}
+      
+      # API Endpoints
+      - GRAPHQL_PATH=${GRAPHQL_PATH:-/graphql}
+      - SPARQL_PATH=${SPARQL_PATH:-/sparql}
+      - HEALTH_PATH=${HEALTH_PATH:-/health}
+      
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000${HEALTH_PATH:-/health}"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    volumes:
+      - ./logs:/app/logs
+    networks:
+      - thebrain-network
+
+  # Neo4j database service
+  neo4j:
+    image: neo4j:5.15-community
+    container_name: thebrain-neo4j
+    environment:
+      # Authentication
+      - NEO4J_AUTH=${NEO4J_USERNAME:-neo4j}/${NEO4J_PASSWORD:-changeme}
+      - NEO4J_INITIAL_PASSWORD=${NEO4J_PASSWORD:-changeme}
+      
+      # Database Configuration
+      - NEO4J_dbms_default__database=${NEO4J_DATABASE:-thebrain}
+      - NEO4J_dbms_databases_default__to__read__only=false
+      
+      # Memory Configuration
+      - NEO4J_dbms_memory_heap_initial__size=${NEO4J_HEAP_INIT:-512m}
+      - NEO4J_dbms_memory_heap_max__size=${NEO4J_HEAP_MAX:-1g}
+      - NEO4J_dbms_memory_pagecache_size=${NEO4J_PAGECACHE:-512m}
+      
+      # Plugins
+      - NEO4J_PLUGINS=["apoc", "graph-data-science"]
+      - NEO4J_dbms_security_procedures_unrestricted=apoc.*,gds.*
+      - NEO4J_dbms_security_procedures_allowlist=apoc.*,gds.*
+      
+      # Network Configuration
+      - NEO4J_dbms_default__listen__address=0.0.0.0
+      - NEO4J_dbms_connector_bolt_enabled=true
+      - NEO4J_dbms_connector_bolt_listen__address=0.0.0.0:7687
+      - NEO4J_dbms_connector_http_enabled=true
+      - NEO4J_dbms_connector_http_listen__address=0.0.0.0:7474
+      
+      # Security
+      - NEO4J_dbms_security_auth__enabled=true
+      - NEO4J_dbms_logs_debug_level=${NEO4J_LOG_LEVEL:-INFO}
+      
+    ports:
+      - "${NEO4J_HTTP_PORT:-7474}:7474"   # Neo4j Browser
+      - "${NEO4J_BOLT_PORT:-7687}:7687"   # Bolt protocol
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+      - neo4j_import:/var/lib/neo4j/import
+      - neo4j_plugins:/plugins
+      - ./neo4j-init:/docker-entrypoint-initdb.d
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "cypher-shell", "-u", "${NEO4J_USERNAME:-neo4j}", "-p", "${NEO4J_PASSWORD:-changeme}", "MATCH () RETURN count(*) as count"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - thebrain-network
+
+# Named volumes for persistence
+volumes:
+  neo4j_data:
+    name: thebrain_neo4j_data
+  neo4j_logs:
+    name: thebrain_neo4j_logs  
+  neo4j_import:
+    name: thebrain_neo4j_import
+  neo4j_plugins:
+    name: thebrain_neo4j_plugins
+
+# Custom network
+networks:
+  thebrain-network:
+    driver: bridge
+    name: thebrain_network
